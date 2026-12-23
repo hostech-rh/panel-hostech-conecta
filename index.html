@@ -192,9 +192,95 @@
     #hc-panel .hc-kpi { grid-template-columns: 1fr 1fr; }
     #hc-panel .hc-kpi-progress { grid-column: 1 / -1; }
   }
+  .acceso-hostech{position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;padding:16px;background:#f6f5f3;}
+  .acceso-hostech[hidden]{display:none;}
+  .acceso-hostech-caja{max-width:380px;width:100%;padding:36px 28px;background:#fff;color:#1f2430;border:1px solid #d9d6d0;border-radius:14px;text-align:center;font-family:inherit;}
+  .acceso-hostech-caja h2{margin:0 0 8px;font-size:20px;}
+  .acceso-hostech-caja p{margin:0 0 20px;color:#666;font-size:14px;line-height:1.5;}
+  .acceso-hostech-caja .acceso-error{margin:16px 0 0;color:#b3261e;}
+  .acceso-hostech-caja .acceso-error:empty{display:none;}
+  #acceso-boton{display:flex;justify-content:center;min-height:44px;}
 </style>
 </head>
 <body>
+
+<div id="acceso" class="acceso-hostech">
+  <div class="acceso-hostech-caja">
+    <h2>Entra con tu cuenta de Hostech</h2>
+    <p>Esta herramienta solo está disponible para correos @hostech.com.mx.</p>
+    <div id="acceso-boton"></div>
+    <p id="acceso-error" class="acceso-error" role="alert"></p>
+  </div>
+</div>
+
+<script>
+// ── Acceso con cuenta de Google ──
+// Quién puede entrar lo decide el Apps Script, no esta página.
+const Acceso = (function () {
+  const CLIENT_ID = '504943309492-6o8t442avqc27erqpt37ro2spt1ec0uu.apps.googleusercontent.com';
+  const LLAVE = 'hostech_id_token';
+  let token = null;
+  let enEspera = [];
+
+  function vigente(t) {
+    try {
+      const info = JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+      return info.exp * 1000 > Date.now() + 60000;
+    } catch (e) { return false; }
+  }
+  function mostrar(visible, mensaje) {
+    document.getElementById('acceso').hidden = !visible;
+    document.getElementById('acceso-error').textContent = mensaje || '';
+  }
+  function olvidar() {
+    token = null;
+    try { sessionStorage.removeItem(LLAVE); } catch (e) {}
+  }
+
+  // Espera a que haya una sesión vigente. Lo ya escrito en la página se conserva.
+  function pedir(mensaje) {
+    if (token && vigente(token)) { mostrar(false); return Promise.resolve(token); }
+    mostrar(true, mensaje);
+    return new Promise(function (resolve) { enEspera.push(resolve); });
+  }
+
+  // Hace la llamada con la sesión; si el servidor la rechaza, vuelve a pedir la cuenta.
+  async function llamar(hacer) {
+    let mensaje = '';
+    while (true) {
+      const t = await pedir(mensaje);
+      const json = await (await hacer(t)).json();
+      if (json.error === 'sesion') mensaje = 'Tu sesión terminó. Vuelve a entrar con tu cuenta.';
+      else if (json.error === 'no_autorizado') mensaje = 'La cuenta ' + (json.email || '') + ' no tiene acceso. Usa tu correo de Hostech.';
+      else return json;
+      if (token === t) olvidar();
+    }
+  }
+
+  // La librería de Google llama a esta función cuando termina de cargar.
+  function iniciar() {
+    google.accounts.id.initialize({
+      client_id: CLIENT_ID,
+      hd: 'hostech.com.mx',
+      callback: function (r) {
+        token = r.credential;
+        try { sessionStorage.setItem(LLAVE, token); } catch (e) {}
+        mostrar(false);
+        const listos = enEspera; enEspera = [];
+        listos.forEach(function (resolve) { resolve(token); });
+      }
+    });
+    google.accounts.id.renderButton(document.getElementById('acceso-boton'), {
+      theme: 'outline', size: 'large', text: 'signin_with', locale: 'es'
+    });
+  }
+
+  try { token = sessionStorage.getItem(LLAVE); } catch (e) {}
+  if (token && vigente(token)) mostrar(false); else token = null;
+  return { pedir: pedir, llamar: llamar, iniciar: iniciar };
+})();
+</script>
+<script src="https://accounts.google.com/gsi/client" async defer onload="Acceso.iniciar()"></script>
 
 <div id="hc-panel">
   <div class="hc-head">
@@ -218,21 +304,19 @@
   const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwHq9z3WrZ9ZDxru-fh6jW2sYpLf8TbClIeDMuRhcocNQqWOM2ZsynxK6lMRZQchSS9LA/exec";
 
   async function storageGet(key) {
-    const res = await fetch(APPS_SCRIPT_URL, {
+    const data = await Acceso.llamar(token => fetch(APPS_SCRIPT_URL, {
       method: "POST",
-      body: JSON.stringify({ action: "get", key }),
-    });
-    const data = await res.json();
+      body: JSON.stringify({ action: "get", key, id_token: token }),
+    }));
     if (!data || data.value === null || data.value === undefined || data.value === "") return null;
     return { key, value: data.value };
   }
 
   async function storageSet(key, value) {
-    const res = await fetch(APPS_SCRIPT_URL, {
+    return Acceso.llamar(token => fetch(APPS_SCRIPT_URL, {
       method: "POST",
-      body: JSON.stringify({ action: "set", key, value }),
-    });
-    return res.json();
+      body: JSON.stringify({ action: "set", key, value, id_token: token }),
+    }));
   }
 
   const AREAS = {
